@@ -102,8 +102,33 @@ function engineDir(): string {
   return path.join(ctx.extensionPath, "orchestrator");
 }
 
-function canRun(cmd: string): boolean {
-  try { cp.execFileSync(cmd, ["--version"], { stdio: "ignore", timeout: 10000 }); return true; } catch { return false; }
+const WIN = process.platform === "win32";
+
+/** Full path of a command on PATH. On Windows this also finds .cmd/.bat shims (npm, claude from npm), which
+ *  Node cannot start without a shell, and skips the Microsoft Store "python" stubs. */
+function whichCmd(cmd: string): string | undefined {
+  if (path.isAbsolute(cmd)) { return fs.existsSync(cmd) ? cmd : undefined; }
+  try {
+    const out = cp.execFileSync(WIN ? "where.exe" : "which", [cmd], { encoding: "utf8", timeout: 10000,
+      stdio: ["ignore", "pipe", "ignore"] });
+    return out.split(/\r?\n/).map(l => l.trim()).filter(Boolean).find(l => !/\\WindowsApps\\/i.test(l));
+  } catch { return undefined; }
+}
+
+function canRun(cmd: string, args: string[] = ["--version"]): boolean {
+  const exe = whichCmd(cmd) || cmd;
+  const shim = WIN && /\.(cmd|bat)$/i.test(exe);
+  try {
+    cp.execFileSync(shim ? `"${exe}"` : exe, args, { stdio: "ignore", timeout: 15000, shell: shim, windowsHide: true });
+    return true;
+  } catch { return false; }
+}
+
+/** A command line for the integrated terminal: PowerShell needs `&` before a quoted program path. */
+function termCommand(program: string, args: string): string {
+  const quoted = /\s/.test(program) ? `"${program}"` : program;
+  const ps = WIN && /powershell|pwsh/i.test(vscode.env.shell || "powershell");
+  return `${ps && quoted.startsWith('"') ? "& " : ""}${quoted} ${args}`.trim();
 }
 
 let cachedPython: string | undefined;
@@ -111,8 +136,10 @@ function pythonPath(): string | undefined {
   const configured = cfg<string>("pythonPath", "");
   if (configured) { return configured; }
   if (cachedPython) { return cachedPython; }
-  const candidates = process.platform === "win32" ? ["py", "python", "python3"] : ["python3", "python"];
-  cachedPython = candidates.find(canRun);
+  const candidates = WIN ? ["py", "python", "python3"] : ["python3", "python"];
+  const recent = ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)"];
+  cachedPython = candidates.find(c => canRun(c, recent)) || candidates.find(c => canRun(c));
+  if (cachedPython && cachedPython !== "py") { cachedPython = whichCmd(cachedPython) || cachedPython; }
   return cachedPython;
 }
 
@@ -134,14 +161,18 @@ async function env(withKey: boolean): Promise<EngineEnv | undefined> {
     store: cfg<string>("companyStore", "") || undefined,
     targetOrg: cfg<string>("salesforceTargetOrg", "") || undefined,
     playbook: cfg<string>("playbook", "specDriven") === "classic" ? "classic" : "spec-driven",
+    claudeBin: runtime() === "claude-subscription" ? claudeCli() : undefined,
     codebaseGraph: cfg<string>("codebaseGraph", "auto") === "off" ? "off" : "auto",
   };
 }
 
 function claudeCli(): string | undefined {
-  const configured = cfg<string>("claudeCodePath", "");
+  const configured = cfg<string>("claudeCodePath", "") || process.env.CLAUDE_CODE_BIN;
   if (configured) { return configured; }
-  return canRun("claude") ? "claude" : undefined;
+  const found = whichCmd("claude");
+  if (found) { return found; }
+  const native = path.join(os.homedir(), ".local", "bin", WIN ? "claude.exe" : "claude");   // native installer
+  return fs.existsSync(native) ? native : undefined;
 }
 
 /** Make sure the chosen agent runtime is usable: the Claude subscription (Claude Code) or an API key. */
@@ -174,7 +205,7 @@ function signInToClaude(install = false) {
   const term = vscode.window.createTerminal("Claude sign-in");
   term.show();
   if (install || !claudeCli()) { term.sendText("npm install -g @anthropic-ai/claude-code"); }
-  term.sendText(cfg<string>("claudeCodePath", "") || "claude");
+  term.sendText(termCommand(cfg<string>("claudeCodePath", "") || "claude", ""));
   vscode.window.showInformationMessage(
     "In the Claude terminal, type /login and choose your Claude account (Pro, Max, Team or Enterprise). "
     + "Then close it and run 'Agentic SDLC: Check setup'.");
@@ -886,7 +917,7 @@ async function installDependencies() {
   if (!python) { return vscode.window.showErrorMessage("Python 3.11+ not found. Install it or set 'agenticSdlc.pythonPath'."); }
   const term = vscode.window.createTerminal("Agentic SDLC setup");
   term.show();
-  term.sendText(`"${python}" -m pip install -r "${path.join(engineDir(), "requirements.txt")}"`);
+  term.sendText(termCommand(python, `-m pip install -r "${path.join(engineDir(), "requirements.txt")}"`));
   vscode.window.showInformationMessage(
     "Verification uses each stack's own tools (npm, mvn/gradle, dotnet, pytest, go, cargo, PMD for Apex…). "
     + "Missing tools are reported as skipped. The Stack view shows what's installed.");

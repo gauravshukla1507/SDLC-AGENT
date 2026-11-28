@@ -21,11 +21,12 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from core import proc
 
 # A failing test run normally means the implementation is wrong (tests are the executable spec).
 # Only when the test code itself cannot load/compile is the Test Agent the owner of the fix.
@@ -64,6 +65,16 @@ class Stack:
 
 CODE_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".java", ".kt", ".cs", ".go", ".rs", ".rb", ".php", ".swift",
                  ".scala", ".c", ".cpp", ".h", ".cls", ".trigger", ".vue", ".svelte", ".dart")
+
+
+def split_cmd(cmd) -> list[str]:
+    """Operator commands in verify.json: a list is used as is; a string is split like the platform's shell
+    would (Windows paths keep their backslashes)."""
+    if isinstance(cmd, list):
+        return [str(c) for c in cmd]
+    if proc.WINDOWS:
+        return [a[1:-1] if len(a) > 1 and a[0] == a[-1] == '"' else a for a in shlex.split(cmd, posix=False)]
+    return shlex.split(cmd)
 
 
 def walk_files(ws: Path, limit: int = 20000) -> list[str]:
@@ -115,7 +126,7 @@ def _detect_python(ws, files):
     checks = []
     if any(is_test_path(f) for f in py):
         pp = ["-o", "pythonpath=src"] if (ws / "src").is_dir() else []
-        checks.append(Check("pytest", ["python3" if shutil.which("python3") else "python", "-m", "pytest", "-q",
+        checks.append(Check("pytest", [proc.python_exe(), "-m", "pytest", "-q",
                                        "-p", "no:cacheprovider", "--tb=short", *pp], stack="python", kind="test"))
     checks.append(Check("ruff (lint)", ["ruff", "check", "--output-format", "concise", "."], blocking=False,
                         stack="python", kind="lint"))
@@ -238,11 +249,11 @@ def checks_for(ws: Path, stage: str = "verify") -> tuple[list[Stack], list[Check
     stacks = detect(ws)
     cfg = operator_config(ws)
     if stage == "environment":
-        operator = [Check(c["name"], shlex.split(c["cmd"]), c.get("blocking", True), "operator", "environment",
+        operator = [Check(c["name"], split_cmd(c["cmd"]), c.get("blocking", True), "operator", "environment",
                           timeout_s=c.get("timeout_s", 1800)) for c in cfg.get("environment", [])]
         return stacks, [c for s in stacks for c in s.environment] + operator
     detected = [] if cfg.get("replace_detected") else [c for s in stacks for c in s.checks]
-    extra = [Check(c["name"], shlex.split(c["cmd"]), c.get("blocking", True), "operator", c.get("kind", "test"),
+    extra = [Check(c["name"], split_cmd(c["cmd"]), c.get("blocking", True), "operator", c.get("kind", "test"),
                    timeout_s=c.get("timeout_s", 900)) for c in cfg.get("checks", [])]
     order = {"install": 0, "build": 1, "static": 2, "test": 3, "lint": 4}
     return stacks, sorted(detected + extra, key=lambda c: order.get(c.kind, 3))
@@ -291,17 +302,18 @@ def run_check(check: Check, ws: Path, run_files: set[str], **opts) -> dict:
         res = check.runner(ws, run_files, **opts)
         return {"name": check.name, "stack": check.stack, "kind": check.kind, "blocking": check.blocking,
                 "duration_s": round(time.time() - t0, 2), **res}
-    if not shutil.which(check.tool) and not (ws / check.tool).exists():
+    if not proc.which(check.tool, ws) and not (ws / check.tool).exists():
         return {"name": check.name, "stack": check.stack, "kind": check.kind, "blocking": check.blocking,
                 "skipped": True, "passed": None, "summary": f"skipped: '{check.tool}' not installed",
                 "output": f"Install {check.tool} to enable this check.", "violations": []}
     try:
-        proc = subprocess.run(check.cmd, cwd=ws, capture_output=True, text=True, timeout=check.timeout_s,
-                              env={**os.environ, **check.env, "CI": "1"})
-        output = (proc.stdout + proc.stderr).strip()
-        passed = proc.returncode == 0
+        res = proc.run(check.cmd, cwd=ws, timeout=check.timeout_s, env={**os.environ, **check.env, "CI": "1"})
+        output = (res.stdout + res.stderr).strip()
+        passed = res.returncode == 0
     except subprocess.TimeoutExpired:
         output, passed = f"timed out after {check.timeout_s}s", False
+    except OSError as exc:   # e.g. a tool on PATH that cannot be started
+        output, passed = f"could not start {check.cmd[0]}: {exc}", False
     lines = [l.strip() for l in output.splitlines() if l.strip()]
     summary_line = re.compile(r"\b\d+ (passed|failed|failing|errors?)\b|^# (pass|fail) \d+|^Tests?:|BUILD (SUCCESS|FAILURE)|"
                               r"^(ok|FAIL)\s|Found \d+ errors?", re.I)

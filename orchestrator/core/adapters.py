@@ -20,6 +20,7 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
+from . import proc
 from .llm import ClaudeLLM, LLMResult, ReplayLLM
 
 
@@ -69,7 +70,14 @@ def subscription_env() -> dict:
 
 
 def claude_cli() -> str | None:
-    return os.environ.get("CLAUDE_CODE_BIN") or shutil.which("claude")
+    configured = os.environ.get("CLAUDE_CODE_BIN")
+    if configured:
+        return configured
+    found = shutil.which("claude")
+    if not found and proc.WINDOWS:   # native installer location, when not yet on PATH
+        native = os.path.expanduser(r"~\.local\bin\claude.exe")
+        found = native if os.path.exists(native) else None
+    return found
 
 
 class ClaudeCodeAdapter:
@@ -84,22 +92,43 @@ class ClaudeCodeAdapter:
         self.subscription = subscription
         self.model = spec.model or "claude-code"
 
-    def run(self, agent_key: str, system: str, prompt: str, cwd: str | None = None) -> LLMResult:
-        cmd = [self.bin, "-p", "--output-format", "json", "--append-system-prompt", system,
-               "--tools", READ_ONLY_TOOLS, "--no-session-persistence"]
+    def command(self, system: str, prompt: str) -> tuple[list[str], str]:
+        """The Claude Code command line and stdin. The system prompt goes on the command line; when that line
+        would be too long for the platform (Windows: 32,767 characters, 8,191 through a .cmd shim), the
+        role's core instructions stay there and the rest (company and stack skills) moves into the prompt."""
+        launch, limit = proc.claude_command(self.bin)
+        tail = ["--tools", READ_ONLY_TOOLS, "--no-session-persistence"]
         if self.spec.model:
-            cmd += ["--model", self.spec.model]
-        cmd += self.spec.extra_args or []
+            tail += ["--model", self.spec.model]
+        tail += self.spec.extra_args or []
+        build = lambda s: [*launch, "-p", "--output-format", "json", "--append-system-prompt", s, *tail]  # noqa: E731
+        if proc.cmdline_length(build(system)) <= limit:
+            return build(system), prompt
+        head, sep, skills = system.partition("\n\n# Company skills")
+        budget = max(1000, limit - proc.cmdline_length(build("")) - 200)
+        if len(head) > budget:      # still too long: keep the opening of the role on the command line
+            cut = head.rfind("\n", 0, budget)
+            head, overflow = head[:cut if cut > 0 else budget], head[cut if cut > 0 else budget:]
+        else:
+            overflow = ""
+        moved = (overflow + (sep + skills if sep else "")).strip()
+        return build(head), f"# Further instructions for your role (part of your system instructions)\n{moved}\n\n{prompt}"
+
+    def run(self, agent_key: str, system: str, prompt: str, cwd: str | None = None) -> LLMResult:
+        cmd, stdin = self.command(system, prompt)
         t0 = time.time()
         try:
-            proc = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True,
-                                  timeout=self.spec.timeout_s, env=subscription_env() if self.subscription else None)
+            res = proc.run(cmd, cwd=cwd, input=stdin, timeout=self.spec.timeout_s,
+                           env=subscription_env() if self.subscription else None)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"Claude Code did not answer within {self.spec.timeout_s}s") from exc
+        except OSError as exc:
+            raise AgentUnavailable(f"Claude Code could not be started ({exc}). Check that `claude --version` works "
+                                   "in a terminal, or set the Claude Code path in the settings.") from exc
         try:
-            data = json.loads(proc.stdout)
+            data = json.loads(res.stdout)
         except json.JSONDecodeError as exc:
-            raise RuntimeError(f"Claude Code returned unexpected output: {proc.stdout[:400]} {proc.stderr[:400]}") from exc
+            raise RuntimeError(f"Claude Code returned unexpected output: {res.stdout[:400]} {res.stderr[:400]}") from exc
         if data.get("is_error"):
             message = str(data.get("result") or data.get("terminal_reason") or "unknown error")
             low = message.lower()

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import re
 import shutil
-import subprocess
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -112,9 +111,10 @@ def _docx_to_text(p: Path) -> str:
 # ------------------------------------------------------------------ PDF
 def _pdf_to_text(p: Path) -> str:
     if shutil.which("pdftotext"):
-        proc = subprocess.run(["pdftotext", "-layout", str(p), "-"], capture_output=True, text=True)
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout
+        from .proc import run
+        res = run(["pdftotext", "-layout", str(p), "-"])
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout
     try:
         from pypdf import PdfReader  # optional dependency
     except ImportError as exc:

@@ -23,6 +23,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import proc
+
 OUT_DIR = "graphify-out"
 
 
@@ -40,11 +42,12 @@ def graph_file(ws: Path) -> Path:
 
 def _env() -> dict:
     # code-only, fully local: never send repository content to an LLM backend from graph building
-    return {**os.environ, "GRAPHIFY_BACKEND": "none"}
+    # PYTHONUTF8: graphify prints Unicode; on Windows a cp1252 pipe would otherwise crash it
+    return {**os.environ, "GRAPHIFY_BACKEND": "none", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 def _run(args: list[str], ws: Path, timeout: int = 600) -> subprocess.CompletedProcess:
-    return subprocess.run([cli(), *args], cwd=ws, capture_output=True, text=True, timeout=timeout, env=_env())
+    return proc.run([cli(), *args], cwd=ws, timeout=timeout, env=_env())
 
 
 def status(ws: Path) -> dict:

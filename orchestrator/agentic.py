@@ -39,8 +39,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+for _stream in (sys.stdout, sys.stderr):   # Windows consoles default to a legacy code page (cp1252/cp437)
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 import stacks  # noqa: E402
 from core import governance as gov  # noqa: E402
+from core import proc as proc_mod  # noqa: E402
 from core.adapters import RUNTIMES, claude_cli, subscription_env  # noqa: E402
 from core.company import create_company, hire_agents, load_spec, org_chart  # noqa: E402
 from core.dashboard import render_dashboard  # noqa: E402
@@ -286,7 +293,7 @@ def cmd_stacks(args):
     _, env = stacks.checks_for(ws, "environment")
     plan = [{"kind": c.kind, "blocking": c.blocking, "name": c.name, "stack": c.stack,
              "command": "built-in" if c.runner else " ".join(c.cmd),
-             "installed": True if c.runner else bool(shutil.which(c.tool) or (ws / c.tool).exists())}
+             "installed": True if c.runner else bool(proc_mod.which(c.tool, ws) or (ws / c.tool).exists())}
             for c in checks + env]
     if args.json:
         return emit_json({"stacks": [{"name": s.name, "evidence": s.evidence, "skill": s.skill} for s in detected],
@@ -370,23 +377,22 @@ def cmd_replay_page(args):
 
 def cmd_doctor(args):
     """Check what the agents need: Python, the chosen runtime (subscription or API key), and stack tools."""
-    import subprocess
     runtime = runtime_of(args)
     checks = [{"check": "python", "ok": sys.version_info >= (3, 11), "detail": sys.version.split()[0]}]
     cli = claude_cli()
     version = ""
     if cli:
         try:
-            version = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=30).stdout.strip()
+            launch, _ = proc_mod.claude_command(cli)
+            version = proc_mod.run([*launch, "--version"], timeout=30).stdout.strip()
         except Exception as exc:  # noqa: BLE001
             version = f"error: {exc}"
     if runtime == "claude-subscription":
         checks.append({"check": "claude code cli", "ok": bool(cli),
                        "detail": version or "not found: npm install -g @anthropic-ai/claude-code"})
         if cli and args.probe:
-            p = subprocess.run([cli, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence"],
-                               input="Reply with exactly: OK", capture_output=True, text=True, timeout=180,
-                               env=subscription_env())
+            p = proc_mod.run([*launch, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence"],
+                             input="Reply with exactly: OK", timeout=180, env=subscription_env())
             try:
                 data = json.loads(p.stdout)
                 ok = not data.get("is_error")
@@ -408,8 +414,9 @@ def cmd_doctor(args):
     detected, plan = stacks.checks_for(ws)
     for c in plan:
         if c.cmd:
-            checks.append({"check": f"tool for {c.name}", "ok": bool(shutil.which(c.tool)),
-                           "detail": c.tool if shutil.which(c.tool) else f"{c.tool} not installed (check will be skipped)"})
+            found = proc_mod.which(c.tool, ws)
+            checks.append({"check": f"tool for {c.name}", "ok": bool(found),
+                           "detail": found or f"{c.tool} not installed (check will be skipped)"})
     if args.json:
         return emit_json({"runtime": runtime, "stacks": [s.name for s in detected], "checks": checks}) or 0
     out(f"Runtime: {runtime}    Stacks here: {', '.join(s.name for s in detected) or 'none (greenfield)'}")

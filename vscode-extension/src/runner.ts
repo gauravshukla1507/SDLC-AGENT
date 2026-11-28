@@ -22,6 +22,8 @@ export interface EngineEnv {
   targetOrg?: string;
   /** "claude-subscription" (Claude plan via Claude Code) or "api" (per-token API key) */
   runtime?: string;
+  /** Claude Code CLI found by the extension (full path; on Windows often a .cmd shim) */
+  claudeBin?: string;
   /** "spec-driven" (default) or "classic" */
   playbook?: string;
   /** "auto" (map existing codebases with Graphify when installed) or "off" */
@@ -38,6 +40,8 @@ export function engineEnvVars(e: EngineEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUNBUFFERED: "1" };
   if (e.runtime) { env.AGENTIC_RUNTIME = e.runtime; }
   if (e.playbook) { env.AGENTIC_PLAYBOOK = e.playbook; }
+  if (e.claudeBin && !env.CLAUDE_CODE_BIN) { env.CLAUDE_CODE_BIN = e.claudeBin; }
+  env.PYTHONUTF8 = "1";
   if (e.codebaseGraph) { env.AGENTIC_GRAPHIFY = e.codebaseGraph; }
   if (e.runtime === "claude-subscription") {
     delete env.ANTHROPIC_API_KEY;            // otherwise Claude Code would bill the API key instead of the plan
@@ -63,7 +67,7 @@ export class EngineRun {
 
   start(args: string[]): void {
     this.proc = spawn(this.env.python, ["-u", cliPath(this.env), ...args],
-      { cwd: this.env.engineDir, env: engineEnvVars(this.env) });
+      { cwd: this.env.engineDir, env: engineEnvVars(this.env), windowsHide: true });
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
     this.proc.stdout.on("data", (chunk: string) => this.consume(chunk));
@@ -105,7 +109,7 @@ export class EngineRun {
 
 export function engineCall(e: EngineEnv, args: string[], timeoutMs = 120000): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise(resolve => {
-    execFile(e.python, [cliPath(e), ...args], { cwd: e.engineDir, env: engineEnvVars(e), timeout: timeoutMs,
+    execFile(e.python, [cliPath(e), ...args], { cwd: e.engineDir, env: engineEnvVars(e), timeout: timeoutMs, windowsHide: true,
       maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
       const code = err ? (typeof (err as any).code === "number" ? (err as any).code : 1) : 0;
       resolve({ code, stdout: String(stdout), stderr: String(stderr) });
