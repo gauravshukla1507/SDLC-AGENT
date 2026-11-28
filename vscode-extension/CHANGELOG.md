@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.3.1
+- **Windows fixes.**
+  - Claude Code installed with npm (`claude.cmd`) is now found. The extension no longer reports it as missing.
+  - Agents run through Claude Code's `cli.js` with node instead of the `.cmd` shim. This avoids cmd.exe's
+    8,191-character command-line limit and its re-parsing of `&`, `|`, `<`, `>` and `%`. If the shim must be
+    used, long instructions move from the command line into the prompt.
+  - The native installer's `claude.exe` is also found, and the *Claude Code path* setting now reaches the engine.
+  - Verification starts `.cmd`/`.bat` tools (`npm`, `pnpm`, `yarn`, `sf`, `pmd.bat`, `gradlew.bat`) correctly.
+    A tool that can't start is reported, not a crash.
+  - pytest runs with the extension's own Python instead of the Microsoft Store `python3` stub.
+  - Tool and agent output is read as UTF-8, and the CLI prints UTF-8 on legacy code-page consoles. Characters such
+    as ≥, ·, → or é no longer stop a run.
+  - Graphify runs in UTF-8 mode.
+  - Python detection skips the Store stubs and prefers Python 3.11+.
+  - Terminal commands work in PowerShell, including paths with spaces.
+  - `verify.json` commands keep Windows backslash paths.
+- CI now also runs the orchestrator and extension tests on Windows.
+
 ## 1.3.0
 - **Spec-driven development is the default.** Constitution → spec → *your review* → plan + tasks → *your review* →
   tests first ∥ implementation → verification → **spec coverage** (every acceptance criterion has a test) → code

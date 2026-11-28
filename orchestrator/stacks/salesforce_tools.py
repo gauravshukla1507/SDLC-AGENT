@@ -12,10 +12,11 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import xml.dom.minidom
 from pathlib import Path
+
+from core import proc
 
 API_VERSION = "62.0"
 
@@ -152,7 +153,7 @@ def metadata_check(ws: Path, only: set[str] | None = None) -> list[dict]:
 def _pmd_binary() -> str | None:
     if os.environ.get("PMD_BIN"):
         return os.environ["PMD_BIN"]
-    for cand in ("pmd", "/opt/pmd-bin-7.8.0/bin/pmd"):
+    for cand in ("pmd", "pmd.bat", "/opt/pmd-bin-7.8.0/bin/pmd"):
         if shutil.which(cand):
             return shutil.which(cand)
     return None
@@ -171,13 +172,12 @@ def pmd_check(ws: Path, only: set[str] | None = None) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         report, file_list = Path(tmp) / "report.json", Path(tmp) / "files.txt"
         file_list.write_text("\n".join(str(t) for t in targets), encoding="utf-8")
-        proc = subprocess.run([pmd, "check", "--file-list", str(file_list), "-R", str(RULESET), "-f", "json",
-                               "-r", str(report), "--no-cache", "--no-progress"],
-                              capture_output=True, text=True)
+        res = proc.run([pmd, "check", "--file-list", str(file_list), "-R", str(RULESET), "-f", "json",
+                        "-r", str(report), "--no-cache", "--no-progress"])
         try:
             data = json.loads(report.read_text(encoding="utf-8") or "{}")
         except (json.JSONDecodeError, FileNotFoundError):
-            return {"available": True, "violations": [], "error": proc.stderr[-2000:]}
+            return {"available": True, "violations": [], "error": res.stderr[-2000:]}
     violations = []
     for f in data.get("files", []):
         rel = Path(os.path.relpath(f["filename"], ws)).as_posix()
@@ -219,11 +219,11 @@ def org_validate(ws: Path, target_org: str | None, test_classes: list[str], min_
         cmd += ["--source-dir", s]
     for t in test_classes:
         cmd += ["--tests", t]
-    proc = subprocess.run(cmd, cwd=ws, capture_output=True, text=True)
+    out = proc.run(cmd, cwd=ws)
     try:
-        res = json.loads(proc.stdout)
+        res = json.loads(out.stdout)
     except json.JSONDecodeError:
-        return {"skipped": False, "passed": False, "summary": "sf CLI error", "output": proc.stdout + proc.stderr}
+        return {"skipped": False, "passed": False, "summary": "sf CLI error", "output": out.stdout + out.stderr}
     result = res.get("result", {}) or {}
     details = result.get("details", {}) or {}
     tests = details.get("runTestResult", {}) or {}
@@ -266,7 +266,7 @@ def pmd_runner(ws: Path, run_files: set[str], **_) -> dict:
         return {"skipped": True, "passed": None, "summary": "skipped: PMD not installed", "output": res["note"],
                 "violations": []}
     v = res["violations"]
-    n_rules = sum("<rule ref" in line for line in RULESET.read_text().splitlines())
+    n_rules = sum("<rule ref" in line for line in RULESET.read_text(encoding="utf-8").splitlines())
     lines = [f"PMD Apex rules ({n_rules} rules): {len(v)} violation(s)"]
     lines += [f"{x['file']}:{x['line']}  {x['rule']}  {x['message']}" for x in v]
     return {"passed": not v, "summary": "clean" if not v else f"{len(v)} violation(s) in "

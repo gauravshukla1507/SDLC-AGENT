@@ -126,8 +126,9 @@ const wait = async (pred, ms = 120000) => { const t = Date.now(); while (!pred()
   assert.match(live[0].description, /^released · python/);
   const head = providers["agenticSdlc.company"].getChildren()[0];
   assert.ok(/\$0\.\d+/.test(head.description), "plan usage shown on the company node");
-  const dbRuns = require("child_process").execFileSync("python3", ["-c",
-    `import sqlite3;print(set(r[0] for r in sqlite3.connect('${repo}/.agentic-sdlc/company.db').execute('select adapter from runs')))`]).toString();
+  const dbRuns = require("child_process").execFileSync(process.env.PYTHON || "python3", ["-c",
+    "import sqlite3,sys;print(set(r[0] for r in sqlite3.connect(sys.argv[1]).execute('select adapter from runs')))",
+    path.join(repo, ".agentic-sdlc", "company.db")]).toString();
   assert.match(dbRuns, /ClaudeCodeAdapter\/subscription/);
   assert.ok(!/ClaudeApiAdapter/.test(dbRuns));
   console.log(`PASS extension smoke (change in workspace, Claude subscription runtime): released; runs billed as ${dbRuns.trim()}`);
